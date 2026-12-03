@@ -73,7 +73,6 @@ def github_bronze_extracts():
             owner=owner,
             repo=repo,
             endpoint="issues",
-            incremental=True,
             run_timestamp=run_timestamp,
             since_override=since_override,
         )
@@ -90,7 +89,6 @@ def github_bronze_extracts():
             owner=owner,
             repo=repo,
             endpoint="commits",
-            incremental=True,
             run_timestamp=run_timestamp,
             since_override=since_override,
             until_override=until_override,

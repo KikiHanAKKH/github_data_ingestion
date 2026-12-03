@@ -42,24 +42,12 @@ def upload_to_s3(obj_bytes: bytes, key: str) -> None:
 
 
 
-def s3_checkpoint_read(owner: str, repo: str, endpoint: str) -> Optional[str]:
-    """
-    Read checkpoint (ISO timestamp) from S3. Returns ISO string or None.
-    """
-    key = f"{BRONZE_PREFIX}/checkpoints/{owner}/{repo}/{endpoint}.json"
-    try:
-        res = s3.get_object(Bucket=S3_BUCKET, Key=key)
-        body = res["Body"].read().decode("utf-8")
-        obj = json.loads(body)
-        return obj.get("last_run",None)
-    except s3.exceptions.NoSuchKey:
-        return None
-    except Exception:
-        return None
 
 
 
 
+# Audit trail only, not read back anywhere — the since/until fetch window
+# always comes from Airflow's own data_interval (see process_repo), not this.
 def s3_checkpoint_write(owner: str, repo: str, endpoint: str, iso_ts: datetime) -> None:
     key = f"{BRONZE_PREFIX}/checkpoints/{owner}/{repo}/{endpoint}.json"
     payload = {"last_run": iso_ts.isoformat()}
@@ -118,7 +106,7 @@ def safe_request(url: str, headers: dict, params=None, retries=3):
                 raise
 
 
-def fetch_page_and_upload(owner: str, repo: str, endpoint: str, page: Optional[int] = None, next_url: Optional[str] = None, params: dict = None, incremental: bool = True,since_value: Optional[str] = None, until_value: Optional[str] = None, run_timestamp: datetime = None) -> dict:
+def fetch_page_and_upload(owner: str, repo: str, endpoint: str, page: Optional[int] = None, next_url: Optional[str] = None, params: dict = None, since_value: Optional[str] = None, until_value: Optional[str] = None, run_timestamp: datetime = None) -> dict:
     """
     Fetch one page from GitHub and upload it to S3.
 
@@ -184,13 +172,10 @@ def fetch_page_and_upload(owner: str, repo: str, endpoint: str, page: Optional[i
 
 
 
-def fetch_paginated_and_upload_sequential(owner: str, repo: str, endpoint: str, params: dict = None, incremental: bool = True, run_timestamp: datetime = None, since_override: Optional[str] = None, until_override: Optional[str] = None) -> None:
+def fetch_paginated_and_upload_sequential(owner: str, repo: str, endpoint: str, params: dict = None, run_timestamp: datetime = None, since_override: Optional[str] = None, until_override: Optional[str] = None) -> None:
     page = 1
     total_items = 0
-    if since_override is not None:
-        since_value = since_override
-    else:
-        since_value = s3_checkpoint_read(owner, repo, endpoint) if incremental else None
+    since_value = since_override
     url = None
     while True:
         result = fetch_page_and_upload(
@@ -200,7 +185,6 @@ def fetch_paginated_and_upload_sequential(owner: str, repo: str, endpoint: str, 
             page=page,
             next_url=url,
             params=params,
-            incremental=incremental,
             since_value=since_value,
             until_value=until_override,
             run_timestamp=run_timestamp
@@ -220,7 +204,7 @@ def fetch_paginated_and_upload_sequential(owner: str, repo: str, endpoint: str, 
 
 
 
-def get_total_pages(owner: str, repo: str, endpoint: str, params: dict = None,incremental = False, since_value: Optional[str] = None, until_value: Optional[str] = None) -> Optional[int]:
+def get_total_pages(owner: str, repo: str, endpoint: str, params: dict = None, since_value: Optional[str] = None, until_value: Optional[str] = None) -> Optional[int]:
     params = params.copy() if params else {}
     params.setdefault("per_page", 100)
     params["page"] = 1
@@ -251,17 +235,13 @@ def get_total_pages(owner: str, repo: str, endpoint: str, params: dict = None,in
 
 
 # parallel only works for commits coz issues it doesn't hav a 'last' in its header, so we can't  know how many pages numbers we need to fetch 
-def fetch_paginated_and_upload_parallel(owner: str, repo: str, endpoint: str, params: dict = None, incremental: bool = True, max_workers: int = 8, run_timestamp: datetime = None, since_override: Optional[str] = None, until_override: Optional[str] = None) -> None:
-    if since_override is not None:
-        since_value = since_override
-    else:
-        since_value = s3_checkpoint_read(owner, repo, endpoint) if incremental else None
+def fetch_paginated_and_upload_parallel(owner: str, repo: str, endpoint: str, params: dict = None, max_workers: int = 8, run_timestamp: datetime = None, since_override: Optional[str] = None, until_override: Optional[str] = None) -> None:
+    since_value = since_override
     total_pages = get_total_pages(
         owner=owner,
         repo=repo,
         endpoint=endpoint,
         params=params,
-        incremental=incremental,
         since_value=since_value,
         until_value=until_override,
     )
@@ -274,7 +254,15 @@ def fetch_paginated_and_upload_parallel(owner: str, repo: str, endpoint: str, pa
 
     if total_pages is None:
         print(f"Cannot determine total pages for {owner}/{repo} {endpoint}, falling back to sequential fetch")
-        fetch_paginated_and_upload_sequential(owner, repo, endpoint, params, incremental, run_timestamp, since_override, until_override)
+        fetch_paginated_and_upload_sequential(
+            owner=owner,
+            repo=repo,
+            endpoint=endpoint,
+            params=params,
+            run_timestamp=run_timestamp,
+            since_override=since_override,
+            until_override=until_override,
+        )
         return
 
     completed_pages = 0
@@ -283,7 +271,7 @@ def fetch_paginated_and_upload_parallel(owner: str, repo: str, endpoint: str, pa
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
-            executor.submit(fetch_page_and_upload, owner=owner, repo=repo, endpoint=endpoint, page=page, params=params, incremental=incremental, since_value=since_value, until_value=until_override, run_timestamp=run_timestamp): page
+            executor.submit(fetch_page_and_upload, owner=owner, repo=repo, endpoint=endpoint, page=page, params=params, since_value=since_value, until_value=until_override, run_timestamp=run_timestamp): page
             for page in range(1, total_pages + 1)
         }
 
@@ -334,7 +322,7 @@ def main():
     
     # for backfills, we can use parallel fetching for commits
     # IMPORTANT: check first if the response has 'last' header, only use parallel when there is 'last' in the response header or it won't work coz we need total pages number 
-    #fetch_paginated_and_upload_sequential("pallets", "flask", endpoint="commits", incremental=False)
+    #fetch_paginated_and_upload_sequential("pallets", "flask", endpoint="commits")
     
     repos = load_repos(REPO_JSON_PATH)
     run_started_at = datetime.now(timezone.utc)
@@ -347,11 +335,11 @@ def main():
         print(f"Processing {owner}/{repo}...")
         upload_repo_metadata(owner, repo, run_started_at)
 
-        fetch_paginated_and_upload_sequential(owner, repo, endpoint="issues", incremental=False, run_timestamp=run_started_at)
+        fetch_paginated_and_upload_sequential(owner, repo, endpoint="issues", run_timestamp=run_started_at)
         s3_checkpoint_write(owner, repo, endpoint="issues", iso_ts=run_started_at)
         print(f"Checkpoint for {owner}/{repo} issues updated to {run_started_at}")
 
-        fetch_paginated_and_upload_parallel(owner, repo, endpoint="commits", incremental=False, run_timestamp=run_started_at)    
+        fetch_paginated_and_upload_parallel(owner, repo, endpoint="commits", run_timestamp=run_started_at)
         s3_checkpoint_write(owner, repo, endpoint="commits", iso_ts=run_started_at)
         print(f"Checkpoint for {owner}/{repo} commits updated to {run_started_at}") 
 
