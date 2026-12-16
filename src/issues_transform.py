@@ -219,10 +219,20 @@ def transform_issues_and_prs(bronze_df, run_ts):
         )
         .withColumn("silver_ingested_at", F.lit(run_ts).cast("timestamp"))
         .withColumn("batch_date", F.to_date("bronze_batch_timestamp"))
+        .withColumn(
+            "time_to_close_hours",
+            (F.col("closed_at").cast("long") - F.col("created_at").cast("long")) / 3600.0,
+        )
     )
 
     issues_df = base_df.filter(~F.col("is_pull_request"))
-    pulls_df = base_df.filter(F.col("is_pull_request"))
+    pulls_df = (
+        base_df.filter(F.col("is_pull_request"))
+        .withColumn(
+            "time_to_merge_hours",
+            (F.col("pull_request_merged_at").cast("long") - F.col("created_at").cast("long")) / 3600.0,
+        )
+    )
 
     return issues_df, pulls_df
 
@@ -436,6 +446,7 @@ def write_silver_data(spark, source_df, path, id_col, tracked_columns):
         rows_to_insert.write
         .format("delta")
         .mode("append")
+        .option("mergeSchema", "true")
         .save(path)
     )
 
