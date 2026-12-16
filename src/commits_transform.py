@@ -303,7 +303,7 @@ def enrich_with_repo_id(commits_df, repo_metadata_df):
         commits_df.alias("c")
         .join(
             F.broadcast(repo_lookup_df).alias("r"),
-            on=F.col("c.repo_full_name") == F.col("r.repo_full_name"),
+            on=F.lower(F.col("c.repo_full_name")) == F.lower(F.col("r.repo_full_name")),
             how="left"
         )
         .select(
