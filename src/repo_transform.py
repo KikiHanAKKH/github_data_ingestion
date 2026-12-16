@@ -269,7 +269,12 @@ def transform_repo_metadata(bronze_df, run_ts):
         bronze_df
         .select(
             F.col("data.id").alias("repo_id"),
-            F.col("data.full_name").alias("repo_full_name"),
+            # Join key for commits/issues enrichment must match the literal owner/repo
+            # we fetched with (same as commits_transform/issues_transform), not GitHub's
+            # live canonical name — those diverge whenever a repo is renamed/transferred
+            # (e.g. iterative/dvc -> treeverse/dvc), breaking the repo_id lookup silently.
+            F.concat_ws("/", F.col("owner"), F.col("repo")).alias("repo_full_name"),
+            F.col("data.full_name").alias("github_canonical_full_name"),
             F.col("data.html_url").alias("repo_url"),
             F.col("data.description").alias("description"),
 
@@ -331,6 +336,7 @@ def write_silver_data(df, process_date, owner: str | None = None, repo: str | No
         df.write
         .mode("overwrite")
         .option("replaceWhere", replace_where)
+        .option("mergeSchema", "true")
         .partitionBy("batch_date")
         .format("delta")
         .save(silver_path)
