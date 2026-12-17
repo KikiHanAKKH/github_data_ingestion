@@ -252,6 +252,8 @@ def transform_commits(bronze_df, run_ts):
         )
         .withColumn("silver_ingested_at", F.lit(run_ts).cast("timestamp"))
         .withColumn("batch_date", F.to_date("bronze_batch_timestamp"))
+        .withColumn("created_year", F.year("committed_at"))
+        .withColumn("created_month", F.month("committed_at"))
     )
 
 
@@ -404,7 +406,7 @@ def write_silver_data(spark, df):
         (
             df.write
             .format("delta")
-            .partitionBy("batch_date")
+            .partitionBy("created_year", "created_month")
             .save(silver_path)
         )
         return
@@ -414,6 +416,9 @@ def write_silver_data(spark, df):
     # Commits are immutable: same repo_id + commit_id already present means
     # this commit was already written, so do nothing — no matched clause at
     # all, only insert commits that don't exist yet.
+    # DeltaTable.merge() has no partitionBy argument — inserted rows follow
+    # the partitioning (created_year, created_month) set in the initial
+    # write above, read from the table's own metadata.
     (
         target.alias("target")
         .merge(

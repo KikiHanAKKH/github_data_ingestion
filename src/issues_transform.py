@@ -223,6 +223,8 @@ def transform_issues_and_prs(bronze_df, run_ts):
             "time_to_close_hours",
             (F.col("closed_at").cast("long") - F.col("created_at").cast("long")) / 3600.0,
         )
+        .withColumn("created_year", F.year("created_at"))
+        .withColumn("created_month", F.month("created_at"))
     )
 
     issues_df = base_df.filter(~F.col("is_pull_request"))
@@ -368,6 +370,7 @@ def write_silver_data(spark, source_df, path, id_col, tracked_columns):
             .withColumn("is_current", F.lit(True))
             .write
             .format("delta")
+            .partitionBy("created_year", "created_month")
             .save(path)
         )
         return
@@ -447,6 +450,7 @@ def write_silver_data(spark, source_df, path, id_col, tracked_columns):
         .format("delta")
         .mode("append")
         .option("mergeSchema", "true")
+        .partitionBy("created_year", "created_month")  # matches the table's existing partitioning; redundant but explicit
         .save(path)
     )
 
